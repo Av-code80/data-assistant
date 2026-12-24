@@ -18,6 +18,13 @@ def test_categories_become_a_bar_chart():
     assert (chart.type, chart.x, chart.y) == ("bar", "category", ["revenue", "order_count"])
 
 
+def test_series_on_very_different_scales_are_not_drawn_together():
+    # Real 2025 figures: on one shared axis, the order_count bars would be invisible.
+    rows = [("Outerwear & Coats", Decimal("238882.85"), 1444), ("Shoes", Decimal("167582.04"), 1588)]
+    chart = suggest_chart(["category", "revenue", "order_count"], rows)
+    assert (chart.type, chart.x, chart.y) == ("bar", "category", ["revenue"])
+
+
 def test_time_wins_over_category():
     rows = [(date(2025, 1, 1), "Jeans", 10.0), (date(2025, 2, 1), "Jeans", 12.0)]
     assert suggest_chart(["order_month", "category", "revenue"], rows).type == "line"
