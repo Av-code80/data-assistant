@@ -5,6 +5,7 @@ Run (from data-assistant/):  uv run uvicorn app.main:app --reload
 API docs:                    http://127.0.0.1:8000/docs
 """
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -22,7 +23,7 @@ from .config import get_settings
 from .knowledge import load_sections
 from .llm import LLMRefusal, LLMService, LLMTruncated, LLMUnavailable
 from .logging_config import configure_logging
-from .retrieval import FastEmbedEmbedder, KnowledgeIndex
+from .retrieval import FastEmbedEmbedder, KnowledgeIndex, SearchHit
 from .schemas import (AgentStepOut, AnswerRequest, AskResponse, Cell, InterpretRequest,
                       InterpretResponse, Source)
 from .sql_tool import SqlTool
@@ -100,6 +101,13 @@ def to_sources(hits) -> list[Source]:
             for h in hits]
 
 
+async def search_in_thread(index: KnowledgeIndex, question: str) -> list[SearchHit]:
+    """The search is CPU work: in a thread, it does not freeze every other user's request."""
+    settings = get_settings()
+    return await asyncio.to_thread(index.search, question, settings.retrieval_top_k,
+                                   settings.retrieval_min_vector_score)
+
+
 @app.get("/health")
 def health():
     """Health probe: Cloud Run or Kubernetes call it to check the app is alive."""
@@ -120,9 +128,7 @@ async def interpret_question(request: InterpretRequest,
                              service: LLMService = Depends(get_llm_service),
                              index: KnowledgeIndex = Depends(get_knowledge_index)):
     """Step 1 + 2: retrieve the company's definitions, then understand the question."""
-    settings = get_settings()
-    hits = index.search(request.question, settings.retrieval_top_k,
-                        settings.retrieval_min_vector_score)
+    hits = await search_in_thread(index, request.question)
     result = await service.interpret_question(request.question,
                                               context=[hit.section for hit in hits])
     return InterpretResponse(status=result.status, interpretation=result.interpretation,
@@ -137,9 +143,7 @@ async def ask_question(request: InterpretRequest,
                        agent: SqlAgent = Depends(get_sql_agent)):
     """Steps 1 to 3 in one call: retrieve, interpret, then let the agent write and run the SQL.
     The agent only runs when the interpretation is `ready`."""
-    settings = get_settings()
-    hits = index.search(request.question, settings.retrieval_top_k,
-                        settings.retrieval_min_vector_score)
+    hits = await search_in_thread(index, request.question)
     context = [hit.section for hit in hits]
     interpreted = await service.interpret_question(request.question, context=context)
     response = AskResponse(status=interpreted.status if interpreted.status != "ready" else "failed",
