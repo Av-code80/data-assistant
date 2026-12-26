@@ -1,5 +1,6 @@
 """HTTP route tests: the service is replaced by a fake via dependency_overrides."""
 
+import asyncio
 from datetime import date
 from decimal import Decimal
 
@@ -79,6 +80,21 @@ def test_retrieved_sections_reach_the_llm(client):
     client.post("/questions/interpret", json={"question": "CA par catégorie ?"})
     assert index.queries == ["CA par catégorie ?"]
     assert service.context == [GLOSSARY]
+
+
+@pytest.mark.parametrize("path", ["/questions/interpret", "/questions/ask"])
+def test_glossary_search_does_not_block_the_event_loop(client, path):
+    class LoopCheckingIndex(FakeIndex):
+        def search(self, *args):
+            with pytest.raises(RuntimeError):    # raised only outside the event loop's thread
+                asyncio.get_running_loop()
+            return super().search(*args)
+
+    index = LoopCheckingIndex()
+    use_service(FakeService(status="needs_clarification"), index)
+    app.dependency_overrides[get_sql_agent] = lambda: None    # not reached with this status
+    assert client.post(path, json={"question": "CA par catégorie ?"}).status_code == 200
+    assert index.queries == ["CA par catégorie ?"]
 
 
 def test_knowledge_search(client):

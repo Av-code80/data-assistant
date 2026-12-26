@@ -75,7 +75,7 @@ question ──> 1. Retrieve ──> 2. Interpret ──> 3. SQL agent ──> 4
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------- |
 | Retrieval, 20 real questions                                  | hit@3 100 %, hit@1 70 %, MRR 0.85                                                       | `uv run python -m evals.retrieval` |
 | End to end, 10 questions with human-checked reference queries | execution accuracy 100 %, 1.6 tool calls, 0.038 USD and 6.9 s per question              | `uv run python -m evals.agent`     |
-| Tests                                                         | 109 unit and API tests with a fake LLM (free), plus integration tests on the real model | `uv run pytest`                    |
+| Tests                                                         | 111 unit and API tests with a fake LLM (free), plus integration tests on the real model | `uv run pytest`                    |
 
 The end-to-end eval compares result rows, not SQL text (two different queries can both
 be right), and exits with code 1 below 80 %, so a CI job can block a bad prompt change.
