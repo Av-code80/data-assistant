@@ -4,6 +4,9 @@ ModaNova is a fictional fashion e-commerce company selling in Europe.
 The schema mirrors Google's public `thelook_ecommerce` dataset, so the same SQL
 will later run on BigQuery.
 
+It also writes a CRM export (loyalty tiers) that is dirty on purpose, as a client would send it,
+and copies it untouched into the raw layer.
+
 Run (from data-assistant/):  uv run python scripts/generate_data.py
 """
 
@@ -11,6 +14,7 @@ import bisect
 import csv
 import random
 import tempfile
+from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -18,6 +22,7 @@ import duckdb
 
 SEED = 42
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "shop.duckdb"
+CRM_PATH = DB_PATH.parent / "crm_customers.csv"
 START = datetime(2024, 1, 1)
 USERS_SINCE = datetime(2023, 1, 1)  # existing customer base when orders start
 END = datetime(2026, 10, 24, 23, 59)
@@ -44,6 +49,9 @@ BRANDS = ["Atelier Nord", "Lumen", "Basalte", "Riviera", "Kova", "Oslo Studio", 
 MONTH_WEIGHT = {1: 1.1, 2: 0.8, 3: 0.9, 4: 0.9, 5: 1.0, 6: 1.0, 7: 0.9,
                 8: 0.7, 9: 1.0, 10: 1.1, 11: 1.6, 12: 1.8}
 ORDER_STATUS = {"Complete": 70, "Shipped": 8, "Processing": 4, "Cancelled": 9, "Returned": 9}
+# What people really type in a CRM instead of the official tier name.
+TIER_TYPOS = {"Gold": ["GOLD", " gold", "Or"], "Silver": ["silver ", "SILVER", "Argent"],
+              "Bronze": ["bronze", "BRONZE ", "Bronz"]}
 
 
 def pick(rng: random.Random, weights: dict) -> str:
@@ -124,6 +132,53 @@ def generate(rng: random.Random) -> dict[str, tuple[list[str], list[list]]]:
     }
 
 
+def generate_crm_export(rng: random.Random, items: list[list]) -> list[list[str]]:
+    """Loyalty tiers as a hand-filled CRM would export them: typos, two date formats,
+    duplicate customers, empty tiers, and customers the shop does not know."""
+    spend = defaultdict(float)
+    for _, _, user_id, _, status, _, _, sale_price in items:
+        if status not in ("Cancelled", "Returned"):
+            spend[user_id] += sale_price
+    ranking = sorted(spend, key=lambda user_id: (-spend[user_id], user_id))
+
+    rows = []
+
+    def add_row(user_id: int, tier: str, updated: datetime) -> None:
+        if rng.random() < 0.25:
+            tier = rng.choice(TIER_TYPOS[tier])
+        if rng.random() < 0.03:
+            tier = ""
+        date_format = "%d/%m/%Y" if rng.random() < 0.3 else "%Y-%m-%d"
+        rows.append([f"C-{user_id:05d}", tier, updated.strftime(date_format)])
+
+    for rank, user_id in enumerate(ranking):
+        if rng.random() < 0.3:
+            continue                                       # not in the loyalty programme
+        share = rank / len(ranking)                        # best customers first
+        tier = "Gold" if share < 0.10 else "Silver" if share < 0.35 else "Bronze"
+        updated = END - timedelta(days=rng.randrange(600))
+        add_row(user_id, tier, updated)
+        if rng.random() < 0.08:                            # an older row was never removed
+            add_row(user_id, "Bronze", updated - timedelta(days=rng.randrange(30, 300)))
+    for user_id in range(90_000, 90_025):                  # unknown to the shop
+        add_row(user_id, "Bronze", END)
+    rng.shuffle(rows)
+    return rows
+
+
+def load_raw_crm(rows: list[list[str]]) -> None:
+    """Write the export file, then copy it as is into the raw layer: all text, nothing fixed."""
+    with CRM_PATH.open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["customer_ref", "tier", "updated_at"])
+        writer.writerows(rows)
+    with duckdb.connect(str(DB_PATH)) as db:
+        db.execute(f"""CREATE TABLE raw_crm_customers AS
+                       SELECT * FROM read_csv('{CRM_PATH}', header=true, all_varchar=true)""")
+        count = db.execute("SELECT count(*) FROM raw_crm_customers").fetchone()[0]
+    print(f"{'raw_crm_customers':12} {count:>7,} rows")
+
+
 def write_database(tables: dict) -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     DB_PATH.unlink(missing_ok=True)
@@ -140,5 +195,8 @@ def write_database(tables: dict) -> None:
 
 
 if __name__ == "__main__":
-    write_database(generate(random.Random(SEED)))
+    tables = generate(random.Random(SEED))
+    write_database(tables)
+    # Its own random generator: the sales data stays identical, whatever happens here.
+    load_raw_crm(generate_crm_export(random.Random(SEED), tables["order_items"][1]))
     print(f"Database written to {DB_PATH}")
